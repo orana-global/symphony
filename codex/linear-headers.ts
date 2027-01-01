@@ -3,6 +3,7 @@ import { Entry } from "@napi-rs/keyring";
 
 const clientId = "8b83f77851a41f17dc388622d6016e8a";
 const actor = "3e1385c9-84bc-41f3-8bf6-d30ebff6fc79";
+const scope = "read,write,app:assignable";
 const service = "global.orana.symphony.linear";
 
 async function linear(path: string, init: RequestInit) {
@@ -39,7 +40,11 @@ export async function authorization(
   credential: Pick<Entry, "getPassword">,
 ) {
   const saved = JSON.parse(cache.getPassword() ?? "null");
-  if (saved?.until > Date.now() + 86400000 && (await verify(saved.access)))
+  if (
+    saved?.scope === scope &&
+    saved.until > Date.now() + 86400000 &&
+    (await verify(saved.access))
+  )
     return saved.access;
   const secret = credential.getPassword();
   if (!secret) throw Error("Missing Symphony credential");
@@ -48,7 +53,7 @@ export async function authorization(
       grant_type: "client_credentials",
       client_id: clientId,
       client_secret: secret,
-      scope: "read,write",
+      scope,
     }),
   });
   if (
@@ -58,6 +63,7 @@ export async function authorization(
   )
     throw Error("Invalid Symphony token");
   const session = {
+    scope,
     access: token.access_token,
     until: Date.now() + 1000 * token.expires_in,
   };

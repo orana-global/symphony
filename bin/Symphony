@@ -5,6 +5,8 @@ if [ ! -r "$workflow" ]; then
   echo "Waiting for $workflow"
   exit 0
 fi
+erlang=$(cd elixir && mise where erlang)
+export PATH="$erlang/bin:$PATH"
 if ! LINEAR_API_KEY=$(/usr/bin/security find-generic-password -a "$USER" -s symphony-linear -w); then
   echo "Waiting for the symphony-linear Keychain entry"
   exit 0
@@ -12,4 +14,4 @@ fi
 export LINEAR_API_KEY
 export SYMPHONY_ROOT="$(pwd -P)"
 export SYMPHONY_REPOSITORY=$(git -C ../orana remote get-url origin)
-exec ./bin/symphony-v0.0.3-macos_arm64 --i-understand-that-this-will-be-running-without-the-usual-guardrails --logs-root ./logs "$workflow"
+exec ./elixir/bin/symphony --i-understand-that-this-will-be-running-without-the-usual-guardrails --logs-root ./logs "$workflow"

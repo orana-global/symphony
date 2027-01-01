@@ -2,6 +2,7 @@
 tracker:
   kind: linear
   provider:
+    # For cross-project pickup, replace project_slug with delegate_id (the Linear app user ID).
     project_slug: "symphony-0c79b11b75ea"
   required_labels: []
   active_states:
