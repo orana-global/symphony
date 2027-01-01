@@ -37,9 +37,29 @@ function saveThread(id: string) {
 }
 
 function runServer(saved: string | undefined) {
-  const server = spawn("codex", ["app-server"], {
-    stdio: ["pipe", "pipe", "inherit"],
-  });
+  const helper = join(import.meta.dirname, "linear-headers.ts");
+  const server = spawn(
+    "codex",
+    [
+      "app-server",
+      "-c",
+      "plugins.linear@openai-curated-remote.enabled=false",
+      "-c",
+      "apps.asdk_app_69a089a326dc8191b32a3f2553f5be2c.enabled=false",
+      "-c",
+      'mcp_servers.linear_symphony.url="https://mcp.linear.app/mcp"',
+      "-c",
+      "mcp_servers.linear_symphony.required=true",
+      "-c",
+      "mcp_servers.linear_symphony.startup_timeout_sec=30",
+      "-c",
+      "mcp_servers.linear_symphony.http_headers_helper=" +
+        JSON.stringify(helper),
+    ],
+    {
+      stdio: ["pipe", "pipe", "inherit"],
+    },
+  );
   const input = createInterface({ input: process.stdin });
   const output = createInterface({ input: server.stdout });
   let start: { id: number | string; line: string } | undefined;

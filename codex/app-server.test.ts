@@ -33,6 +33,10 @@ if [ "$1" = archive ]; then
   echo "$2"
 else
   test "$1" = app-server || exit 1
+  case "$*" in
+    *apps.asdk_app_*.enabled=false*mcp_servers.linear_symphony.required=true*http_headers_helper=*linear-headers.ts*) ;;
+    *) exit 1 ;;
+  esac
   exec cat
 fi
 `,
