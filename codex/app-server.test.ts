@@ -158,3 +158,36 @@ test("only missing history retries the start without the injected Linear tool", 
   await recovery.close();
   assert.equal(ticket.archive(), second);
 });
+
+test("a redispatch reports only new tokens across all its turns", async (t) => {
+  const ticket = fixture(t)("ENG-4");
+  const usage = (inputTokens: number, outputTokens: number) => ({
+    method: "thread/tokenUsage/updated",
+    params: {
+      threadId: first,
+      tokenUsage: {
+        total: {
+          inputTokens,
+          outputTokens,
+          totalTokens: inputTokens + outputTokens,
+        },
+        last: { inputTokens: 30, outputTokens: 3 },
+      },
+    },
+  });
+  const run = ticket.launch();
+  await run.exchange(start);
+  await run.exchange(success(first));
+  assert.deepEqual(await run.exchange(usage(100, 10)), usage(100, 10));
+  await run.close();
+
+  const review = ticket.launch();
+  await review.exchange(start);
+  assert.deepEqual(await review.exchange(usage(100, 10)), usage(0, 0));
+  await review.exchange(success(first));
+  await review.exchange({ method: "turn/started" });
+  assert.deepEqual(await review.exchange(usage(130, 13)), usage(30, 3));
+  await review.exchange({ method: "turn/started" });
+  assert.deepEqual(await review.exchange(usage(160, 16)), usage(60, 6));
+  await review.close();
+});

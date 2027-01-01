@@ -64,6 +64,8 @@ function runServer(saved: string | undefined) {
   const output = createInterface({ input: server.stdout });
   let start: { id: number | string; line: string } | undefined;
   let ready = false;
+  let turnStarted = false;
+  let previousUsage: Record<string, number> | undefined;
 
   input.on("line", (line) => {
     if (!ready && !start) {
@@ -97,6 +99,21 @@ function runServer(saved: string | undefined) {
 
   output.on("line", (line) => {
     const reply = JSON.parse(line);
+    if (reply.method === "turn/started") turnStarted = true;
+    if (
+      saved &&
+      reply.method === "thread/tokenUsage/updated" &&
+      reply.params.threadId === saved
+    ) {
+      const { total } = reply.params.tokenUsage;
+      if (!turnStarted) previousUsage = { ...total };
+      if (previousUsage) {
+        for (const key of Object.keys(total)) {
+          total[key] = Math.max(0, total[key] - (previousUsage[key] ?? 0));
+        }
+        line = JSON.stringify(reply);
+      }
+    }
     if (
       reply.method === "item/tool/call" &&
       reply.params.tool === "linear_graphql"
