@@ -10,5 +10,6 @@ if ! LINEAR_API_KEY=$(/usr/bin/security find-generic-password -a "$USER" -s symp
   exit 0
 fi
 export LINEAR_API_KEY
+export SYMPHONY_ROOT="$(pwd -P)"
 export SYMPHONY_REPOSITORY=$(git -C ../orana remote get-url origin)
 exec ./bin/symphony-v0.0.3-macos_arm64 --i-understand-that-this-will-be-running-without-the-usual-guardrails --logs-root ./logs "$workflow"
