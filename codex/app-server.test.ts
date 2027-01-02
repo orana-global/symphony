@@ -159,6 +159,55 @@ test("only missing history retries the start without the injected Linear tool", 
   assert.equal(ticket.archive(), second);
 });
 
+test("redispatch unarchives the saved thread and retries the same resume once", async (t) => {
+  const ticket = fixture(t)("ENG-7");
+  const fresh = ticket.launch();
+  await fresh.exchange(start);
+  await fresh.exchange(success(first));
+  await fresh.close();
+
+  const archived = (id: string) => ({
+    id: start.id,
+    error: {
+      code: -32600,
+      message: `session ${id} is archived. Run \`codex unarchive ${id}\` to unarchive it first.`,
+    },
+  });
+  const unarchive = {
+    id: start.id,
+    method: "thread/unarchive",
+    params: { threadId: first },
+  };
+
+  const other = ticket.launch();
+  await other.exchange(start);
+  assert.deepEqual(await other.exchange(archived(second)), archived(second));
+  await other.close();
+
+  const failed = ticket.launch();
+  await failed.exchange(start);
+  assert.deepEqual(await failed.exchange(archived(first)), unarchive);
+  const busy = { id: start.id, error: { code: -32600, message: "busy" } };
+  assert.deepEqual(await failed.exchange(busy), busy);
+  await failed.close();
+
+  const retry = ticket.launch();
+  const resume = await retry.exchange(start);
+  assert.equal(resume.method, "thread/resume");
+  assert.deepEqual(await retry.exchange(archived(first)), unarchive);
+  assert.deepEqual(await retry.exchange(success(first)), resume);
+  assert.deepEqual(await retry.exchange(archived(first)), archived(first));
+  await retry.close();
+
+  const recovery = ticket.launch();
+  assert.deepEqual(await recovery.exchange(start), resume);
+  assert.deepEqual(await recovery.exchange(archived(first)), unarchive);
+  assert.deepEqual(await recovery.exchange(success(first)), resume);
+  assert.deepEqual(await recovery.exchange(success(first)), success(first));
+  await recovery.close();
+  assert.equal(ticket.archive(), first);
+});
+
 test("a redispatch reports only new tokens across all its turns", async (t) => {
   const ticket = fixture(t)("ENG-4");
   const usage = (inputTokens: number, outputTokens: number) => ({
