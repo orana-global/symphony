@@ -1,0 +1,10 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test *.test.ts"
+  },
+  "dependencies": {
+    "@napi-rs/keyring": "2.1.3"
+  }
+}

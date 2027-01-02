@@ -578,7 +578,7 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
       body = %{
         "data" => %{
           "issues" => %{
-            "nodes" => Enum.map(variables.ids, raw_issue)
+            "nodes" => Enum.map(variables.filter.id.in, raw_issue)
           }
         }
       }
@@ -592,20 +592,17 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
 
     assert_receive {:fetch_issue_states_page, query,
                     %{
-                      ids: ^first_batch_ids,
-                      projectSlug: "test-project",
+                      filter: %{id: %{in: ^first_batch_ids}, project: %{slugId: %{eq: "test-project"}}},
                       first: 50,
                       relationFirst: 50
                     }}
 
     assert query =~ "SymphonyLinearIssuesById"
-    assert query =~ "projectSlug"
-    assert query =~ "slugId"
+    assert query =~ "filter: $filter"
 
     assert_receive {:fetch_issue_states_page, ^query,
                     %{
-                      ids: ^second_batch_ids,
-                      projectSlug: "test-project",
+                      filter: %{id: %{in: ^second_batch_ids}, project: %{slugId: %{eq: "test-project"}}},
                       first: 5,
                       relationFirst: 50
                     }}
@@ -1224,6 +1221,23 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
              "assignee" => nil,
              "extra" => %{"team" => "platform"}
            }
+  end
+
+  test "delegate routing scopes work by app identity without requiring a project or human assignee" do
+    provider = %{api_key: "token", delegate_id: "app-id"}
+    assert {:ok, settings} = Schema.parse(%{tracker: %{kind: "linear", provider: provider}})
+    assert :ok = Config.validate_settings(settings)
+    assert {:ok, %{delegate: %{id: %{eq: "app-id"}}}} == Client.issue_scope(settings.tracker)
+
+    for conflict <- [%{project_slug: "queue"}, %{assignee: "me"}] do
+      assert {:ok, settings} = Schema.parse(%{tracker: %{kind: "linear", provider: Map.merge(provider, conflict)}})
+      assert {:error, :conflicting_linear_routes} = Config.validate_settings(settings)
+    end
+
+    for invalid <- ["  ", 123] do
+      assert {:ok, settings} = Schema.parse(%{tracker: %{kind: "linear", provider: %{provider | delegate_id: invalid}}})
+      assert {:error, :invalid_linear_delegate} = Config.validate_settings(settings)
+    end
   end
 
   test "linear adapter rejects invalid provider values without crashing config parsing" do

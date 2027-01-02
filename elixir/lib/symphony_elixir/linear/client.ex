@@ -11,8 +11,8 @@ defmodule SymphonyElixir.Linear.Client do
   @max_error_body_log_bytes 1_000
 
   @query """
-  query SymphonyLinearPoll($projectSlug: String!, $stateNames: [String!]!, $first: Int!, $relationFirst: Int!, $after: String) {
-    issues(filter: {project: {slugId: {eq: $projectSlug}}, state: {name: {in: $stateNames}}}, first: $first, after: $after) {
+  query SymphonyLinearPoll($filter: IssueFilter!, $first: Int!, $relationFirst: Int!, $after: String) {
+    issues(filter: $filter, first: $first, after: $after) {
       nodes {
         id
         identifier
@@ -56,8 +56,8 @@ defmodule SymphonyElixir.Linear.Client do
   """
 
   @query_by_ids """
-  query SymphonyLinearIssuesById($ids: [ID!]!, $projectSlug: String!, $first: Int!, $relationFirst: Int!) {
-    issues(filter: {id: {in: $ids}, project: {slugId: {eq: $projectSlug}}}, first: $first) {
+  query SymphonyLinearIssuesById($filter: IssueFilter!, $first: Int!, $relationFirst: Int!) {
+    issues(filter: $filter, first: $first) {
       nodes {
         id
         identifier
@@ -104,6 +104,33 @@ defmodule SymphonyElixir.Linear.Client do
   }
   """
 
+  @spec issue_scope(map()) :: {:ok, map()} | {:error, atom()}
+  def issue_scope(tracker) do
+    delegate = tracker.provider["delegate_id"]
+
+    cond do
+      not present_string?(tracker.api_key) ->
+        {:error, :missing_linear_api_token}
+
+      not is_nil(delegate) ->
+        delegate_scope(delegate, tracker)
+
+      present_string?(tracker.project_slug) ->
+        {:ok, %{project: %{slugId: %{eq: tracker.project_slug}}}}
+
+      true ->
+        {:error, :missing_linear_project_slug}
+    end
+  end
+
+  defp delegate_scope(delegate, %{project_slug: nil, assignee: nil}) do
+    if present_string?(delegate),
+      do: {:ok, %{delegate: %{id: %{eq: delegate}}}},
+      else: {:error, :invalid_linear_delegate}
+  end
+
+  defp delegate_scope(_, _), do: {:error, :conflicting_linear_routes}
+
   @spec fetch_issues_by_states([String.t()]) :: {:ok, [Issue.t()]} | {:error, term()}
   def fetch_issues_by_states(state_names) when is_list(state_names) do
     normalized_states = Enum.map(state_names, &to_string/1) |> Enum.uniq()
@@ -113,9 +140,9 @@ defmodule SymphonyElixir.Linear.Client do
         {:ok, []}
 
       states ->
-        with {:ok, tracker} <- configured_tracker_for_read(),
+        with {:ok, scope} <- issue_scope(Config.settings!().tracker),
              {:ok, assignee_filter} <- routing_assignee_filter() do
-          do_fetch_by_states(tracker.project_slug, states, assignee_filter)
+          do_fetch_by_states(scope, states, assignee_filter)
         end
     end
   end
@@ -129,9 +156,9 @@ defmodule SymphonyElixir.Linear.Client do
         {:ok, []}
 
       ids ->
-        with {:ok, tracker} <- configured_tracker_for_read(),
+        with {:ok, scope} <- issue_scope(Config.settings!().tracker),
              {:ok, assignee_filter} <- routing_assignee_filter() do
-          do_fetch_issue_states(ids, tracker.project_slug, assignee_filter)
+          do_fetch_issue_states(ids, scope, assignee_filter)
         end
     end
   end
@@ -213,19 +240,18 @@ defmodule SymphonyElixir.Linear.Client do
         {:ok, []}
 
       ids ->
-        do_fetch_issue_states(ids, "test-project", nil, graphql_fun)
+        do_fetch_issue_states(ids, %{project: %{slugId: %{eq: "test-project"}}}, nil, graphql_fun)
     end
   end
 
-  defp do_fetch_by_states(project_slug, state_names, assignee_filter) do
-    do_fetch_by_states_page(project_slug, state_names, assignee_filter, nil, [])
+  defp do_fetch_by_states(scope, state_names, assignee_filter) do
+    do_fetch_by_states_page(scope, state_names, assignee_filter, nil, [])
   end
 
-  defp do_fetch_by_states_page(project_slug, state_names, assignee_filter, after_cursor, acc_issues) do
+  defp do_fetch_by_states_page(scope, state_names, assignee_filter, after_cursor, acc_issues) do
     with {:ok, body} <-
            graphql(@query, %{
-             projectSlug: project_slug,
-             stateNames: state_names,
+             filter: Map.put(scope, :state, %{name: %{in: state_names}}),
              first: @issue_page_size,
              relationFirst: @issue_page_size,
              after: after_cursor
@@ -235,7 +261,7 @@ defmodule SymphonyElixir.Linear.Client do
 
       case next_page_cursor(page_info) do
         {:ok, next_cursor} ->
-          do_fetch_by_states_page(project_slug, state_names, assignee_filter, next_cursor, updated_acc)
+          do_fetch_by_states_page(scope, state_names, assignee_filter, next_cursor, updated_acc)
 
         :done ->
           {:ok, finalize_paginated_issues(updated_acc)}
@@ -252,29 +278,28 @@ defmodule SymphonyElixir.Linear.Client do
 
   defp finalize_paginated_issues(acc_issues) when is_list(acc_issues), do: Enum.reverse(acc_issues)
 
-  defp do_fetch_issue_states(ids, project_slug, assignee_filter) do
-    do_fetch_issue_states(ids, project_slug, assignee_filter, &graphql/2)
+  defp do_fetch_issue_states(ids, scope, assignee_filter) do
+    do_fetch_issue_states(ids, scope, assignee_filter, &graphql/2)
   end
 
-  defp do_fetch_issue_states(ids, project_slug, assignee_filter, graphql_fun)
-       when is_list(ids) and is_binary(project_slug) and is_function(graphql_fun, 2) do
+  defp do_fetch_issue_states(ids, scope, assignee_filter, graphql_fun)
+       when is_list(ids) and is_map(scope) and is_function(graphql_fun, 2) do
     issue_order_index = issue_order_index(ids)
-    do_fetch_issue_states_page(ids, project_slug, assignee_filter, graphql_fun, [], issue_order_index)
+    do_fetch_issue_states_page(ids, scope, assignee_filter, graphql_fun, [], issue_order_index)
   end
 
-  defp do_fetch_issue_states_page([], _project_slug, _assignee_filter, _graphql_fun, acc_issues, issue_order_index) do
+  defp do_fetch_issue_states_page([], _scope, _assignee_filter, _graphql_fun, acc_issues, issue_order_index) do
     acc_issues
     |> finalize_paginated_issues()
     |> sort_issues_by_requested_ids(issue_order_index)
     |> then(&{:ok, &1})
   end
 
-  defp do_fetch_issue_states_page(ids, project_slug, assignee_filter, graphql_fun, acc_issues, issue_order_index) do
+  defp do_fetch_issue_states_page(ids, scope, assignee_filter, graphql_fun, acc_issues, issue_order_index) do
     {batch_ids, rest_ids} = Enum.split(ids, @issue_page_size)
 
     case graphql_fun.(@query_by_ids, %{
-           ids: batch_ids,
-           projectSlug: project_slug,
+           filter: Map.put(scope, :id, %{in: batch_ids}),
            first: length(batch_ids),
            relationFirst: @issue_page_size
          }) do
@@ -284,7 +309,7 @@ defmodule SymphonyElixir.Linear.Client do
 
           do_fetch_issue_states_page(
             rest_ids,
-            project_slug,
+            scope,
             assignee_filter,
             graphql_fun,
             updated_acc,
@@ -550,16 +575,6 @@ defmodule SymphonyElixir.Linear.Client do
 
       assignee ->
         build_assignee_filter(assignee)
-    end
-  end
-
-  defp configured_tracker_for_read do
-    tracker = Config.settings!().tracker
-
-    cond do
-      is_nil(tracker.api_key) -> {:error, :missing_linear_api_token}
-      is_nil(tracker.project_slug) -> {:error, :missing_linear_project_slug}
-      true -> {:ok, tracker}
     end
   end
 

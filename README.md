@@ -12,6 +12,8 @@ _In this [demo video](https://player.vimeo.com/video/1186371009?h=5626e4b899), S
 
 ## Running Symphony
 
+The Orana launcher uses the local build. Run `mise install` and `mise exec -- make setup build` in `elixir/`, then `npm ci --prefix codex` from the repository root. Set `tracker.provider.delegate_id` to the Linear app user ID for pickup across teams and projects.
+
 ### Requirements
 
 Symphony works best in codebases that have adopted
