@@ -63,6 +63,7 @@ function runServer(saved: string | undefined) {
   const input = createInterface({ input: process.stdin });
   const output = createInterface({ input: server.stdout });
   let start: { id: number | string; line: string } | undefined;
+  let resume: { line: string; unarchiving: boolean } | undefined;
   let ready = false;
   let turnStarted = false;
   let previousUsage: Record<string, number> | undefined;
@@ -91,6 +92,7 @@ function runServer(saved: string | undefined) {
               excludeTurns: true,
             },
           });
+          resume = { line, unarchiving: false };
         }
       }
     }
@@ -129,12 +131,29 @@ function runServer(saved: string | undefined) {
       if (reply.id === start.id && !reply.method) {
         if (
           saved &&
-          reply.error?.code === -32600 &&
-          reply.error.message === "no rollout found for thread id " + saved
+          resume &&
+          !resume.unarchiving &&
+          reply.error?.code === -32600
         ) {
-          saved = undefined;
-          server.stdin.write(start.line + "\n");
-          return;
+          if (reply.error.message.startsWith(`session ${saved} is archived.`)) {
+            resume.unarchiving = true;
+            const request = {
+              id: start.id,
+              method: "thread/unarchive",
+              params: { threadId: saved },
+            };
+            server.stdin.write(JSON.stringify(request) + "\n");
+            return;
+          }
+          if (
+            reply.error.message ===
+            "no rollout found for thread id " + saved
+          ) {
+            resume = undefined;
+            saved = undefined;
+            server.stdin.write(start.line + "\n");
+            return;
+          }
         }
         if (!reply.error) {
           const id = reply.result?.thread?.id;
@@ -144,6 +163,11 @@ function runServer(saved: string | undefined) {
             (saved && id !== saved)
           )
             throw new Error("Unexpected Codex thread ID");
+          if (resume?.unarchiving) {
+            server.stdin.write(resume.line + "\n");
+            resume = undefined;
+            return;
+          }
           if (!saved) saveThread(id);
           ready = true;
         }
