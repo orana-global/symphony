@@ -838,6 +838,10 @@ Part B: Tracker state refresh
   - If tracker state is neither active nor terminal: terminate worker without workspace cleanup.
 - If state refresh fails, keep workers running and try again on the next tick.
 
+The local Symphony launcher also reconciles saved Codex threads by Linear identifier.
+Archive a thread only for an unclaimed terminal issue in the configured scope. This step
+runs outside ticket workspaces and does not run workspace hooks or remove checkouts.
+
 ### 8.6 Startup Terminal Workspace Cleanup
 
 When the service starts:

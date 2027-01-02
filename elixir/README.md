@@ -30,6 +30,11 @@ the Codex child, so the agent does not need a second tracker login.
 If a claimed issue moves to a terminal state (`Done`, `Closed`, `Cancelled`, or `Duplicate`),
 Symphony stops the active agent for that issue and cleans up matching workspaces.
 
+The Orana launcher also checks saved local Codex threads against Linear on each poll.
+Threads stay available during review. After a merge moves the ticket to `Done`, Symphony
+archives the chat from the launcher directory and leaves the checkout alone. If Desktop
+holds the chat open, the saved thread remains available for another attempt on the next poll.
+
 If Codex reports that operator input, approval, or MCP elicitation is required, Symphony keeps the
 issue claimed and exposes it as blocked in the runtime state, JSON API, and dashboard. Blocked
 entries are in memory only; restarting the orchestrator clears that blocked map, so any still-active

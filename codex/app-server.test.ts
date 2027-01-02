@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -24,12 +30,13 @@ const start = {
 const cleanStart = { ...start, params: { ...start.params, dynamicTools: [] } };
 
 function fixture(t: TestContext) {
-  const home = mkdtempSync(join(tmpdir(), "orana-symphony-"));
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "orana-symphony-")));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   writeFileSync(
     join(home, "codex"),
     `#!/bin/sh
 if [ "$1" = archive ]; then
+  [ ! -e "$CODEX_HOME/busy" ] || exit 1
   echo "$2"
 else
   test "$1" = app-server || exit 1
@@ -47,12 +54,18 @@ fi
     mkdirSync(cwd, { recursive: true });
     const env = { PATH: home + ":" + process.env.PATH, CODEX_HOME: home };
     return {
-      archive: () =>
-        execFileSync(process.execPath, [adapter, "--archive"], {
-          cwd,
-          env,
-          encoding: "utf8",
-        }).trim(),
+      cwd,
+      home,
+      archive: (fromHost = false) =>
+        execFileSync(
+          process.execPath,
+          [adapter, "--archive", ...(fromHost ? [cwd] : [])],
+          {
+            cwd: fromHost ? home : cwd,
+            env,
+            encoding: "utf8",
+          },
+        ).trim(),
       launch() {
         const child = spawn(process.execPath, [adapter], {
           cwd,
@@ -127,6 +140,38 @@ test("review redispatch resumes the same thread with the current policy until re
   assert.equal(a.archive(), first);
   assert.equal(a.archive(), "");
   assert.equal(ticket("ENG-2").archive(), second);
+});
+
+test("the host can retry a failed archive without entering the workspace", async (t) => {
+  const ticket = fixture(t)("ENG-5");
+  const run = ticket.launch();
+  await run.exchange(start);
+  await run.exchange(success(first));
+  await run.close();
+
+  rmSync(ticket.cwd, { recursive: true });
+  const lock = join(ticket.home, "busy");
+  writeFileSync(lock, "");
+  assert.throws(() => ticket.archive(true), { status: 1 });
+  rmSync(lock);
+  assert.equal(ticket.archive(true), first);
+  assert.equal(ticket.archive(true), "");
+});
+
+test("an archive completed in Desktop clears the saved thread", async (t) => {
+  const ticket = fixture(t)("ENG-6");
+  const run = ticket.launch();
+  await run.exchange(start);
+  await run.exchange(success(first));
+  await run.close();
+
+  const dir = join(ticket.home, "archived_sessions");
+  mkdirSync(dir);
+  const rollout = join(dir, `rollout-2027-01-01T00-00-00-${first}.jsonl`);
+  writeFileSync(rollout, "");
+  assert.equal(ticket.archive(), "");
+  rmSync(rollout);
+  assert.equal(ticket.archive(), "");
 });
 
 test("only missing history retries the start without the injected Linear tool", async (t) => {

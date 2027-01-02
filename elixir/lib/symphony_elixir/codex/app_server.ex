@@ -11,6 +11,39 @@ defmodule SymphonyElixir.Codex.AppServer do
   @turn_start_id 3
   @port_line_bytes 1_048_576
   @max_stream_log_bytes 1_000
+
+  @spec saved_workspaces() :: %{String.t() => Path.t()}
+  def saved_workspaces do
+    home = System.get_env("CODEX_HOME") || Path.join(System.user_home!(), ".codex")
+
+    with [] <- Config.settings!().worker.ssh_hosts,
+         {:ok, _} <- System.fetch_env("SYMPHONY_ROOT"),
+         {:ok, root} <- PathSafety.canonicalize(Config.local_workspace_root()),
+         {:ok, names} <- File.ls(Path.join(home, "symphony-threads")) do
+      for name <- names,
+          path = URI.decode(name),
+          Path.dirname(path) == root,
+          into: %{},
+          do: {Path.basename(path), path}
+    else
+      _ -> %{}
+    end
+  end
+
+  @spec archive_thread(Path.t()) :: :ok | {:error, term()}
+  def archive_thread(workspace) do
+    root = System.fetch_env!("SYMPHONY_ROOT")
+    env = Enum.map(Config.settings!().tracker.secret_environment_names, &{&1, nil})
+
+    # Only the mapping key comes from the workspace. Run trusted code from the launcher directory.
+    case System.cmd("node", ["codex/app-server.ts", "--archive", workspace], cd: root, env: env, stderr_to_stdout: true) do
+      {_, 0} -> :ok
+      {_, status} -> {:error, status}
+    end
+  rescue
+    error in ErlangError -> {:error, error.original}
+  end
+
   @type session :: %{
           port: port(),
           metadata: map(),
