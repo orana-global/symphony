@@ -1,6 +1,7 @@
-import { execFileSync, spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
+  globSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -11,11 +12,11 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
-const directory = join(
-  process.env.CODEX_HOME || join(homedir(), ".codex"),
-  "symphony-threads",
-);
-const file = join(directory, encodeURIComponent(process.cwd()));
+const home = process.env.CODEX_HOME || join(homedir(), ".codex");
+const directory = join(home, "symphony-threads");
+const archive = process.argv[2] === "--archive";
+const workspace = (archive && process.argv[3]) || process.cwd();
+const file = join(directory, encodeURIComponent(workspace));
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
 function readThread() {
@@ -162,10 +163,24 @@ function runServer(saved: string | undefined) {
 }
 
 const saved = readThread();
-if (process.argv[2] === "--archive") {
+if (archive) {
   if (saved) {
-    execFileSync("codex", ["archive", saved], { stdio: "inherit" });
-    unlinkSync(file);
+    // Desktop can hold the writer lock or have already archived this session.
+    const archived = globSync(`archived_sessions/rollout-*-${saved}.jsonl`, {
+      cwd: home,
+    });
+    if (
+      archived.length ||
+      spawnSync("codex", ["archive", saved], {
+        cwd: import.meta.dirname,
+        stdio: "inherit",
+        timeout: 15_000,
+      }).status === 0
+    ) {
+      unlinkSync(file);
+    } else {
+      process.exitCode = 1;
+    }
   }
 } else {
   runServer(saved);

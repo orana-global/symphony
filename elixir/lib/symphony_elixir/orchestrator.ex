@@ -7,7 +7,7 @@ defmodule SymphonyElixir.Orchestrator do
   require Logger
   import Bitwise, only: [<<<: 2]
 
-  alias SymphonyElixir.{AgentRunner, Config, StatusDashboard, Tracker, Workspace}
+  alias SymphonyElixir.{AgentRunner, Codex.AppServer, Config, StatusDashboard, Tracker, Workspace}
   alias SymphonyElixir.Tracker.Issue
 
   @continuation_retry_delay_ms 1_000
@@ -33,6 +33,7 @@ defmodule SymphonyElixir.Orchestrator do
       :poll_check_in_progress,
       :tick_timer_ref,
       :tick_token,
+      :archive_batch,
       task_supervisor: SymphonyElixir.TaskSupervisor,
       running: %{},
       completed: MapSet.new(),
@@ -123,6 +124,10 @@ defmodule SymphonyElixir.Orchestrator do
 
     notify_dashboard()
     {:noreply, state}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{archive_batch: {ref, ids}} = state) do
+    {:noreply, %{state | archive_batch: nil, claimed: MapSet.difference(state.claimed, ids)}}
   end
 
   def handle_info(
@@ -260,9 +265,9 @@ defmodule SymphonyElixir.Orchestrator do
       |> reconcile_blocked_issues()
 
     with :ok <- Config.validate!(),
-         {:ok, issues} <- Tracker.fetch_issues_by_states(Config.settings!().tracker.active_states),
-         true <- available_slots(state) > 0 do
-      choose_issues(issues, state)
+         {:ok, issues} <- Tracker.fetch_issues_by_states(Config.settings!().tracker.active_states) do
+      state = archive_terminal_threads(state)
+      if available_slots(state) > 0, do: choose_issues(issues, state), else: state
     else
       {:error, :missing_linear_api_token} ->
         Logger.error("Tracker API token missing in WORKFLOW.md")
@@ -300,9 +305,6 @@ defmodule SymphonyElixir.Orchestrator do
 
       {:error, reason} ->
         Logger.error("Failed to fetch from issue tracker: #{inspect(reason)}")
-        state
-
-      false ->
         state
     end
   end
@@ -1171,6 +1173,57 @@ defmodule SymphonyElixir.Orchestrator do
 
       {:error, reason} ->
         Logger.warning("Skipping startup terminal workspace cleanup; failed to fetch terminal issues: #{inspect(reason)}")
+    end
+  end
+
+  defp archive_terminal_threads(%State{archive_batch: batch} = state) when not is_nil(batch), do: state
+
+  defp archive_terminal_threads(state) do
+    busy =
+      for entries <- [state.running, state.blocked, state.retry_attempts],
+          {_id, %{identifier: identifier}} <- entries,
+          do: identifier
+
+    workspaces = Map.drop(AppServer.saved_workspaces(), busy)
+
+    case Tracker.fetch_issues_by_identifiers(Map.keys(workspaces)) do
+      {:ok, issues} ->
+        terminal_states = terminal_state_set()
+
+        batch =
+          for %Issue{} = issue <- issues,
+              is_map_key(workspaces, issue.identifier),
+              not MapSet.member?(state.claimed, issue.id),
+              terminal_issue_state?(issue.state, terminal_states),
+              do: {issue, Map.fetch!(workspaces, issue.identifier)}
+
+        start_archive_batch(state, batch)
+
+      {:error, reason} ->
+        Logger.warning("Skipping thread archival; failed to refresh issues: #{inspect(reason)}")
+        state
+    end
+  end
+
+  defp start_archive_batch(state, []), do: state
+
+  defp start_archive_batch(state, batch) do
+    # Serialize CLI calls without blocking the scheduler or allowing redispatch mid-archive.
+    case Task.Supervisor.start_child(state.task_supervisor, fn -> Enum.each(batch, &archive_thread/1) end) do
+      {:ok, pid} ->
+        ids = MapSet.new(batch, fn {issue, _} -> issue.id end)
+        %{state | archive_batch: {Process.monitor(pid), ids}, claimed: MapSet.union(state.claimed, ids)}
+
+      {:error, reason} ->
+        Logger.warning("Could not start Codex archive task: #{inspect(reason)}")
+        state
+    end
+  end
+
+  defp archive_thread({issue, workspace}) do
+    case AppServer.archive_thread(workspace) do
+      :ok -> Logger.info("Archived Codex thread for #{issue_context(issue)}")
+      {:error, reason} -> Logger.warning("Retrying Codex archive next poll for #{issue_context(issue)} reason=#{inspect(reason)}")
     end
   end
 

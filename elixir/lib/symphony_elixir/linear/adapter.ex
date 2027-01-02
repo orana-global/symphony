@@ -28,6 +28,14 @@ defmodule SymphonyElixir.Linear.Adapter do
   @spec fetch_issues_by_ids([String.t()]) :: {:ok, [Issue.t()]} | {:error, term()}
   def fetch_issues_by_ids(issue_ids), do: client_module().fetch_issues_by_ids(issue_ids)
 
+  @spec fetch_issues_by_identifiers([String.t()]) :: {:ok, [Issue.t()]} | {:error, term()}
+  def fetch_issues_by_identifiers(identifiers) do
+    # Linear's ID filter accepts team issue keys as well as UUIDs.
+    identifiers
+    |> Enum.filter(&Regex.match?(~r/\A[A-Za-z0-9_]+-[0-9]+\z/, &1))
+    |> fetch_issues_by_ids()
+  end
+
   @spec agent_tool_specs() :: [map()]
   def agent_tool_specs, do: AgentTool.tool_specs()
 

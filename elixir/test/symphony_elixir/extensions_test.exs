@@ -40,6 +40,17 @@ defmodule SymphonyElixir.ExtensionsTest do
     end
   end
 
+  defmodule ReviewClient do
+    defdelegate fetch_issues_by_states(states), to: Memory
+
+    def fetch_issues_by_ids(identifiers) do
+      case Application.fetch_env!(:symphony_elixir, :memory_tracker_issues) do
+        [%Issue{state: "Unavailable"}] -> {:error, :unavailable}
+        issues -> {:ok, Enum.filter(issues, &(&1.identifier in identifiers))}
+      end
+    end
+  end
+
   defmodule StaticOrchestrator do
     use GenServer
 
@@ -209,6 +220,7 @@ defmodule SymphonyElixir.ExtensionsTest do
     assert SymphonyElixir.Tracker.adapter() == Memory
     assert {:ok, [^issue]} = SymphonyElixir.Tracker.fetch_issues_by_states([" in progress ", 42])
     assert {:ok, [^issue]} = SymphonyElixir.Tracker.fetch_issues_by_ids(["issue-1"])
+    assert {:ok, []} = Tracker.fetch_issues_by_identifiers(["MT-1"])
 
     binding = SymphonyElixir.Tracker.bind_agent_tools()
     assert binding.adapter == Memory
@@ -236,7 +248,90 @@ defmodule SymphonyElixir.ExtensionsTest do
     assert {:ok, ["issue-1"]} = Adapter.fetch_issues_by_ids(["issue-1"])
     assert_receive {:fetch_issues_by_ids_called, ["issue-1"]}
 
+    assert {:ok, ["ENG-1"]} = Tracker.fetch_issues_by_identifiers(["ENG-1", "logs", ".git"])
+    assert_receive {:fetch_issues_by_ids_called, ["ENG-1"]}
+
     assert [%{"name" => "linear_graphql"}] = Adapter.agent_tool_specs()
+  end
+
+  @tag :tmp_dir
+  test "polling archives a saved Linear chat outside the workspace after review", %{tmp_dir: root} do
+    previous = Map.new(["SYMPHONY_ROOT", "CODEX_HOME", "LINEAR_API_KEY"], &{&1, System.get_env(&1)})
+    on_exit(fn -> Enum.each(previous, fn {key, value} -> restore_env(key, value) end) end)
+    System.put_env(%{"SYMPHONY_ROOT" => root, "CODEX_HOME" => root, "LINEAR_API_KEY" => "test-secret"})
+    Application.put_env(:symphony_elixir, :linear_client_module, ReviewClient)
+    issue = %Issue{id: "issue-1", identifier: "ENG-1", state: "In Review"}
+    Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    workspaces = Path.join(root, "workspaces")
+    workspace = Path.join(workspaces, issue.identifier)
+    marker = Path.join(root, "archived")
+    File.mkdir_p!(workspace)
+    File.mkdir!(Path.join(root, "symphony-threads"))
+    File.mkdir!(Path.join(root, "codex"))
+    mapping = Path.join([root, "symphony-threads", URI.encode(workspace, &URI.char_unreserved?/1)])
+    File.touch!(mapping)
+    File.touch!(Path.join([root, "symphony-threads", URI.encode("/other/ENG-3", &URI.char_unreserved?/1)]))
+
+    File.write!(Path.join(root, "codex/app-server.ts"), """
+    const fs = require("node:fs");
+    if (process.env.LINEAR_API_KEY || process.argv[2] !== "--archive") process.exit(1);
+    if (fs.existsSync("busy")) {
+      fs.writeFileSync("started", "");
+      setInterval(() => {
+        if (!fs.existsSync("busy")) process.exit(1);
+      }, 10);
+      setTimeout(() => process.exit(1), 3000);
+    } else {
+      fs.unlinkSync("symphony-threads/" + encodeURIComponent(process.argv[3]));
+      fs.appendFileSync("archived", process.argv[3] + "\\n");
+    }
+    """)
+
+    write_workflow_file!(Workflow.workflow_file_path(),
+      workspace_root: workspaces,
+      hook_before_remove: "touch ../hook-ran"
+    )
+
+    pid = start_supervised!({Orchestrator, name: nil})
+
+    poll = fn ->
+      send(pid, :run_poll_cycle)
+      :sys.get_state(pid)
+    end
+
+    assert poll.().claimed == MapSet.new()
+    assert File.exists?(mapping)
+    refute File.exists?(marker)
+
+    Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue | state: "Unavailable"}])
+    poll.()
+    assert File.exists?(mapping)
+
+    done = %{issue | state: "Done"}
+    alias_issue = %{done | id: "issue-3", identifier: "ENG-3"}
+    :sys.replace_state(pid, &%{&1 | retry_attempts: %{issue.id => %{identifier: issue.identifier}}})
+    Application.put_env(:symphony_elixir, :memory_tracker_issues, [done, alias_issue])
+    poll.()
+    assert File.exists?(mapping)
+    lock = Path.join(root, "busy")
+    File.touch!(lock)
+    :sys.replace_state(pid, &%{&1 | retry_attempts: %{}})
+    batch = poll.().archive_batch
+    assert_eventually(fn -> File.exists?(Path.join(root, "started")) end, 80)
+    assert poll.().archive_batch == batch
+    assert MapSet.member?(:sys.get_state(pid).claimed, issue.id)
+    assert File.exists?(mapping)
+    refute File.exists?(marker)
+    File.rm!(lock)
+    assert_eventually(fn -> :sys.get_state(pid).archive_batch == nil end, 80)
+    refute MapSet.member?(:sys.get_state(pid).claimed, issue.id)
+    poll.()
+    assert_eventually(fn -> :sys.get_state(pid).archive_batch == nil end, 80)
+    poll.()
+    refute File.exists?(mapping)
+    assert File.read!(marker) == workspace <> "\n"
+    assert File.dir?(workspace)
+    refute File.exists?(Path.join(workspaces, "hook-ran"))
   end
 
   test "phoenix observability api preserves state, issue, and refresh responses" do
